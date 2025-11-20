@@ -1,0 +1,370 @@
+/*
+ * MEMORY CHALLENGE: Світлова послідовність
+ * 
+ * Апаратна частина:
+ * - 4 світлодіоди на пінах 5, 7, 9, 11
+ * - 4 кнопки на пінах 6, 8, 10, 12 (INPUT_PULLUP)
+ * - LCD I2C (адреса 0x20, 16x2)
+ * - Arduino Uno + макетна плата
+ */
+
+// ============================================================
+//  ПРОГРАМА: MEMORY CHALLENGE – СВІТЛОВА ПОСЛІДОВНІСТЬ
+//  Платформа: Arduino Uno
+//  Призначення: тренування короткочасної пам’яті через повторення
+//  випадкових послідовностей засвічення світлодіодів.
+//
+//  Користувач спостерігає послідовність LED-спалахів і має
+//  повторити її, натискаючи відповідні кнопки. Система
+//  автоматично перевіряє відповідність, збільшує рівень
+//  складності або завершує гру.
+//
+//  Використані компоненти:
+//  - 4 світлодіоди (виводи 5, 7, 9, 11)
+//  - 4 кнопки (виводи 6, 8, 10, 12, режим INPUT_PULLUP)
+//  - LCD-дисплей I2C (адреса 0x20, 16×2)
+//  - EEPROM для збереження рекорду
+// ============================================================
+
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <EEPROM.h>
+
+// ПІНИ ТА КОНСТАНТИ
+
+// Масив пінів для 4 світлодіодів
+const int LED_PINS[4] = {5, 7, 9, 11};
+
+// Масив пінів для 4 кнопок користувача
+const int BTN_PINS[4] = {6, 8, 10, 12};
+
+// Аналоговий вхід для ініціалізації генератора випадкових чисел
+const int RANDOM_SEED_PIN = A3;
+
+// Ініціалізація LCD-дисплея через інтерфейс I2C
+LiquidCrystal_I2C lcd(0x20, 16, 2);
+
+// СТАНИ ГРИ
+
+// Перелічення можливих станів гри
+enum GameState {
+  MENU,          // Головне меню
+  STARTING,      // Підготовка до гри
+  SHOW_SEQUENCE, // Відображення послідовності LED
+  USER_TURN,     // Хід користувача
+  GAME_OVER,     // Програш
+  VICTORY        // Перемога
+};
+
+// ІГРОВІ ЗМІННІ
+
+// Поточний стан гри
+GameState currentState = MENU;
+
+// Масив для збереження послідовності (до 30 елементів)
+int sequence[30];
+
+// Номер поточного рівня
+int currentLevel = 1;
+
+// Поточний рахунок гравця
+int score = 0;
+
+// Рекорд, зчитаний із пам’яті EEPROM
+int highScore = 0;
+
+// Індекс поточного введення користувача в послідовності
+int userInputIndex = 0;
+
+// Тривалість світіння одного LED (мс)
+int ledDelay = 600;
+
+// Мінімально допустима затримка LED (найвищий рівень складності)
+const int MIN_LED_DELAY = 200;
+
+// Адреса EEPROM для збереження рекорду
+const int EEPROM_ADDRESS = 0;
+
+// ФУНКЦІЯ ІНІЦІАЛІЗАЦІЇ
+
+void setup() {
+  // Налаштування пінів світлодіодів як виходів
+  for (int i = 0; i < 4; i++) {
+    pinMode(LED_PINS[i], OUTPUT);
+    digitalWrite(LED_PINS[i], LOW);
+  }
+
+  // Налаштування пінів кнопок як входів із підтягуванням до HIGH
+  for (int i = 0; i < 4; i++) {
+    pinMode(BTN_PINS[i], INPUT_PULLUP);
+  }
+
+  // Ініціалізація LCD-дисплея
+  lcd.init();
+  lcd.backlight();
+
+  // Зчитування рекорду з EEPROM
+  highScore = EEPROM.read(EEPROM_ADDRESS);
+
+  // Перевірка валідності даних EEPROM
+  if (highScore > 200 || highScore < 0)
+    highScore = 0;
+
+  // Ініціалізація генератора випадкових чисел
+  randomSeed(analogRead(RANDOM_SEED_PIN));
+
+  // Відображення головного меню
+  showMenu();
+}
+
+// ОСНОВНИЙ ЦИКЛ ПРОГРАМИ
+
+void loop() {
+  // Перемикання станів за допомогою switch-case
+  switch (currentState) {
+    case MENU:
+      handleMenu(); 
+      break;              
+    case STARTING: 
+      startGame(); 
+      break;           
+    case SHOW_SEQUENCE: 
+      playSequence(); 
+      break;   
+    case USER_TURN:
+      handleUserInput(); 
+      break;    
+    case GAME_OVER:
+      handleGameOver(false); 
+      break;
+    case VICTORY:
+      handleGameOver(true); 
+      break;   
+  }
+}
+
+// МЕНЮ
+
+// Відображення початкового екрану
+void showMenu() {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Memory Challenge");
+  lcd.setCursor(0, 1);
+  lcd.print("Press any button");
+}
+
+// Обробка натискання кнопки в меню
+void handleMenu() {
+  for (int i = 0; i < 4; i++) {
+    if (digitalRead(BTN_PINS[i]) == LOW) {
+      delay(200);
+      currentState = STARTING;
+      return;
+    }
+  }
+}
+
+// ПОЧАТОК НОВОЇ ГРИ
+
+void startGame() {
+  // Скидання ігрових параметрів
+  currentLevel = 1;
+  score = 0;
+  ledDelay = 600;
+  userInputIndex = 0;
+
+  // Генерація нової послідовності
+  generateSequence();
+
+  // Виведення повідомлення про початок гри
+  lcd.clear();
+  lcd.setCursor(3, 0);
+  lcd.print("Get Ready!");
+
+  // Коротке блимання всіх світлодіодів для сигналу старту
+  for (int blink = 0; blink < 2; blink++) {
+    for (int i = 0; i < 4; i++) digitalWrite(LED_PINS[i], HIGH);
+    delay(300);
+    for (int i = 0; i < 4; i++) digitalWrite(LED_PINS[i], LOW);
+    delay(300);
+  }
+
+  delay(500);
+  currentState = SHOW_SEQUENCE;
+}
+
+// ГЕНЕРАЦІЯ ПОСЛІДОВНОСТІ
+
+void generateSequence() {
+  int lastValue = -1;
+  int sameCount = 0;
+
+  // Заповнення масиву випадковими значеннями
+  for (int i = 0; i < 30; i++) {
+    int newValue;
+    do {
+      newValue = random(0, 4); // Випадкове число від 0 до 3
+      if (newValue == lastValue) sameCount++;
+      else sameCount = 1;
+    } while (sameCount > 2); // Заборона трьох однакових підряд
+
+    sequence[i] = newValue;
+    lastValue = newValue;
+  }
+}
+
+// ПОКАЗ ПОСЛІДОВНОСТІ
+
+void playSequence() {
+  // Інформація про раунд і рахунок
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Round: ");
+  lcd.print(currentLevel);
+  lcd.setCursor(0, 1);
+  lcd.print("Score: ");
+  lcd.print(score);
+  delay(1500);
+
+  lcd.clear();
+  lcd.setCursor(2, 0);
+  lcd.print("Watch This!");
+  delay(800);
+
+  // Послідовне засвічення LED
+  for (int i = 0; i < currentLevel; i++) {
+    int led = sequence[i];
+    digitalWrite(LED_PINS[led], HIGH);
+    delay(ledDelay);
+    digitalWrite(LED_PINS[led], LOW);
+    delay(200);
+  }
+
+  // Перехід до фази користувача
+  lcd.clear();
+  lcd.setCursor(1, 0);
+  lcd.print("Your Turn!");
+  delay(600);
+  lcd.clear();
+  lcd.print("Repeat:");
+
+  userInputIndex = 0;
+  currentState = USER_TURN;
+}
+
+// ВВЕДЕННЯ КОРИСТУВАЧА
+
+void handleUserInput() {
+  // Перевірка всіх 4 кнопок
+  for (int i = 0; i < 4; i++) {
+    if (digitalRead(BTN_PINS[i]) == LOW) {
+      // Індикатор натискання кнопки
+      digitalWrite(LED_PINS[i], HIGH);
+      delay(300);
+      digitalWrite(LED_PINS[i], LOW);
+
+      // Перевірка правильності вибору
+      if (i == sequence[userInputIndex]) {
+        userInputIndex++;
+
+        // Якщо рівень завершено
+        if (userInputIndex >= currentLevel) {
+          score += 10; // Додаємо очки
+          delay(500);
+          currentLevel++;
+
+          // Поступове зменшення затримки (підвищення складності)
+          if (ledDelay > MIN_LED_DELAY) {
+            ledDelay -= 20;
+            if (ledDelay < MIN_LED_DELAY) ledDelay = MIN_LED_DELAY;
+          }
+
+          // Якщо досягнуто максимального рівня — перемога
+          if (currentLevel > 30) currentState = VICTORY;
+          else currentState = SHOW_SEQUENCE;
+        }
+      } else {
+        // Помилка — програш
+        currentState = GAME_OVER;
+      }
+
+      // Очікування відпускання кнопки
+      while (digitalRead(BTN_PINS[i]) == LOW) delay(10);
+      delay(100);
+      return;
+    }
+  }
+}
+
+// ЗАВЕРШЕННЯ ГРИ
+
+void handleGameOver(bool isVictory) {
+  // Налаштування параметрів анімації для перемоги/поразки
+  int flashCount = isVictory ? 5 : 3;
+  int flashSpeed = isVictory ? 150 : 200;
+
+  // Ефект миготіння світлодіодів
+  for (int flash = 0; flash < flashCount; flash++) {
+    for (int i = 0; i < 4; i++) digitalWrite(LED_PINS[i], HIGH);
+    delay(flashSpeed);
+    for (int i = 0; i < 4; i++) digitalWrite(LED_PINS[i], LOW);
+    delay(flashSpeed);
+  }
+
+  // Виведення повідомлення про результат
+  lcd.clear();
+  if (isVictory) {
+    lcd.setCursor(2, 0);
+    lcd.print("YOU WIN!");
+    lcd.setCursor(0, 1);
+    lcd.print("Perfect Score!");
+  } else {
+    lcd.setCursor(2, 0);
+    lcd.print("Game Over!");
+    lcd.setCursor(1, 1);
+    lcd.print("Score: ");
+    lcd.print(score);
+  }
+  delay(2000);
+
+  // Відображення фінального рахунку після перемоги
+  if (isVictory) {
+    lcd.clear();
+    lcd.setCursor(1, 0);
+    lcd.print("Final Score:");
+    lcd.setCursor(4, 1);
+    lcd.print(score);
+    delay(2000);
+  }
+
+  // Перевірка, чи встановлено новий рекорд
+  bool newRecord = false;
+  if (score > highScore) {
+    newRecord = true;
+    highScore = score;
+    EEPROM.write(EEPROM_ADDRESS, highScore);
+
+    lcd.clear();
+    lcd.setCursor(1, 0);
+    lcd.print("NEW RECORD!");
+    lcd.setCursor(1, 1);
+    lcd.print("Score: ");
+    lcd.print(highScore);
+    delay(3000);
+  }
+
+  // Якщо рекорд не побито — показати поточний
+  if (!newRecord) {
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("High Score:");
+    lcd.setCursor(4, 1);
+    lcd.print(highScore);
+    delay(2000);
+  }
+
+  // Повернення до меню
+  showMenu();
+  currentState = MENU;
+}
